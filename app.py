@@ -1076,6 +1076,139 @@ GUEST_PAGES = ["🏠 Home", "📚 Learning Center", "🧰 Free Resources", "❓ 
 
 def main():
     st.set_page_config(page_title="Free AI Marketing Platform", page_icon="🚀", layout="wide")
+
+    # --- CUSTOM DESIGN: AI + DIGITAL MARKETING THEME ---
+    st.markdown("""
+    <style>
+    /* Main app background: deep navy with blue/purple glow */
+    [data-testid="stAppViewContainer"] {
+        background:
+            radial-gradient(circle at 12% 12%, rgba(54, 91, 255, 0.22), transparent 30%),
+            radial-gradient(circle at 88% 18%, rgba(157, 78, 221, 0.20), transparent 28%),
+            radial-gradient(circle at 70% 85%, rgba(0, 194, 255, 0.13), transparent 32%),
+            linear-gradient(135deg, #071426 0%, #101b35 48%, #17132f 100%);
+        color: #F4F7FF;
+    }
+
+    /* Keep content area transparent so the gradient remains visible */
+    [data-testid="stHeader"] {
+        background: rgba(7, 20, 38, 0.35);
+    }
+    [data-testid="stMain"] {
+        background: transparent;
+    }
+    .block-container {
+        padding-top: 2.2rem;
+        padding-bottom: 3rem;
+        max-width: 1200px;
+    }
+
+    /* Sidebar */
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #09172b 0%, #111d3a 55%, #21163c 100%);
+        border-right: 1px solid rgba(139, 160, 255, 0.22);
+    }
+    [data-testid="stSidebar"] * {
+        color: #F1F5FF;
+    }
+
+    /* Headings and normal text */
+    h1, h2, h3, h4 {
+        color: #F7F8FF !important;
+        letter-spacing: -0.35px;
+    }
+    p, label, [data-testid="stMarkdownContainer"] {
+        color: #DCE6FA;
+    }
+    [data-testid="stCaptionContainer"] {
+        color: #AFC0DF;
+    }
+
+    /* Cards, forms, expanders and tabs */
+    [data-testid="stForm"],
+    [data-testid="stExpander"],
+    [data-testid="stTabs"],
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        background: rgba(18, 32, 60, 0.72);
+        border: 1px solid rgba(135, 160, 255, 0.20);
+        border-radius: 16px;
+    }
+    [data-testid="stForm"] {
+        padding: 1.1rem;
+    }
+    [data-testid="stExpander"] {
+        overflow: hidden;
+    }
+    [data-testid="stMetric"] {
+        background: linear-gradient(145deg, rgba(29, 52, 91, 0.88), rgba(40, 31, 78, 0.88));
+        border: 1px solid rgba(129, 157, 255, 0.28);
+        border-radius: 16px;
+        padding: 16px;
+    }
+    [data-testid="stMetricValue"] {
+        color: #8EDBFF;
+    }
+
+    /* Text fields */
+    input, textarea, [data-baseweb="select"] > div {
+        background-color: rgba(7, 18, 36, 0.92) !important;
+        color: #F5F7FF !important;
+        border-color: rgba(132, 160, 255, 0.35) !important;
+        border-radius: 10px !important;
+    }
+    [data-testid="stTextInput"] label,
+    [data-testid="stTextArea"] label,
+    [data-testid="stSelectbox"] label {
+        color: #DCE6FA !important;
+    }
+
+    /* Buttons */
+    .stButton > button, .stFormSubmitButton > button, .stDownloadButton > button,
+    [data-testid="stLinkButton"] a {
+        background: linear-gradient(100deg, #2878F0 0%, #7955E8 100%);
+        color: white !important;
+        border: 0;
+        border-radius: 11px;
+        font-weight: 650;
+        padding: 0.55rem 1rem;
+        transition: all 0.2s ease;
+    }
+    .stButton > button:hover, .stFormSubmitButton > button:hover,
+    .stDownloadButton > button:hover, [data-testid="stLinkButton"] a:hover {
+        background: linear-gradient(100deg, #4295FF 0%, #956FFF 100%);
+        border: 0;
+        box-shadow: 0 5px 22px rgba(82, 115, 255, 0.30);
+        transform: translateY(-1px);
+    }
+
+    /* Radio menu, separators and alerts */
+    [data-testid="stRadio"] label {
+        color: #E5ECFF;
+    }
+    hr {
+        border-color: rgba(151, 170, 255, 0.20);
+    }
+    [data-testid="stAlert"] {
+        border-radius: 12px;
+    }
+
+    /* Make chart area blend with the theme */
+    [data-testid="stArrowVegaLiteChart"],
+    [data-testid="stVegaLiteChart"] {
+        background: rgba(14, 27, 52, 0.55);
+        border-radius: 14px;
+        padding: 8px;
+    }
+
+    /* Mobile spacing */
+    @media (max-width: 768px) {
+        .block-container {
+            padding: 1.2rem 1rem 2rem 1rem;
+        }
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
     init_db()
     user = current_user()
 
@@ -1110,3 +1243,13 @@ def main():
 
 
 main()
+
+
+          
+
+
+
+
+
+   
+   
