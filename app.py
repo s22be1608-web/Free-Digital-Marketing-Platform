@@ -1,6 +1,6 @@
 """
-Free AI-Powered Digital Marketing Platform
-------------------------------------------
+Free AI-Powered Digital Marketing Platform  (with Global Product Showcase)
+--------------------------------------------------------------------------
 Single-file Streamlit app.  Tools: Streamlit (UI), Groq (AI), SQLite (database).
 Model: openai/gpt-oss-120b
 
@@ -17,6 +17,7 @@ import re
 import secrets
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
 
 import streamlit as st
 
@@ -28,6 +29,8 @@ DB_PATH = "marketing_platform.db"
 AI_LIMIT_PER_HOUR = 20      # rate limit: AI requests per user per hour
 MAX_FAILED_LOGINS = 5       # lock account after this many wrong attempts
 LOCK_MINUTES = 10
+MAX_IMAGE_MB = 2            # product image size limit
+MAX_PRODUCTS_PER_USER = 30  # keeps the free database small
 
 PLATFORMS = ["Facebook", "Instagram", "WhatsApp Business", "TikTok", "YouTube",
              "LinkedIn", "X (Twitter)", "Pinterest", "Email"]
@@ -136,12 +139,14 @@ RESOURCES = [
 LIMITATIONS = """
 - **Free AI limits:** The free Groq API has usage limits. If you see a limit message, wait a few minutes and try again.
 - **Free hosting limits:** Streamlit Community Cloud may put the app to sleep, restart it, or reset the database file.
-  Save important content by downloading it.
+  Save important content (and your product photos) by keeping a copy on your phone or computer.
 - **Internet needed:** All AI tools need an internet connection.
 - **No auto-posting:** This app does NOT post to social media for you. Automatic posting needs official API approval
   from each platform, and some platforms do not allow free publishing.
 - **No live analytics:** Real analytics need a connection to your social media accounts, which this app does not have.
   The dashboard only shows your activity inside this app.
+- **Product Showcase:** Products listed in the showcase are public and can be seen by anyone who has the app link.
+  The app does not take payments and does not deliver goods. Buyers and sellers deal with each other directly.
 - **Image and design licenses:** Free image and design sites have license rules. Always read them.
 - **AI can be wrong:** Check facts, prices, phone numbers and claims before you post anything.
 - **No free paid ads:** This platform does not run advertisements. It helps with free, organic marketing only.
@@ -150,13 +155,17 @@ LIMITATIONS = """
 """
 
 PRIVACY = """
-**What we store:** your name, email, a hashed (scrambled) password, your saved content, plans and activity.
+**What we store:** your name, email, a hashed (scrambled) password, your saved content, plans, products and activity.
 
 **What we do not do:** we never store your password in readable form, never sell your data, and never collect your
 customers' information.
 
-**Your control:** you can edit your profile, delete saved content, or delete your whole account at any time
-(Profile Settings -> Delete Account). Deleting your account removes your data from this app.
+**Public information:** when you add a product to the Product Showcase, its name, photo, price, description, your
+business name and the WhatsApp number / link you type there become **public**. Your email is never shown.
+Do not enter a phone number you do not want to share.
+
+**Your control:** you can edit your profile, hide or delete products, delete saved content, or delete your whole
+account at any time (Profile Settings -> Delete Account). Deleting your account removes your data from this app.
 
 **AI:** text you type into AI tools is sent to Groq to create the answer. Do not type passwords, bank details or
 private customer data.
@@ -169,20 +178,26 @@ By using this platform you agree to:
 - **No misleading or fraudulent advertisements**, false health or income claims.
 - **No spam** and no unwanted bulk messages.
 - **No copyrighted images, music or text** without permission or a proper license.
+- **Only list products you really sell**, with honest photos, prices and descriptions. No illegal, stolen,
+  counterfeit, adult or dangerous items.
 - **No unauthorized collection** of other people's personal information.
 - Check AI output before publishing. You are responsible for what you post.
 
-The admin may disable accounts that break these rules. This service is provided free "as is", without guarantees.
+The admin may hide products or disable accounts that break these rules. This service is provided free "as is",
+without guarantees.
 """
 
 FAQS = [
     ("Is this app really free?", "Yes. The app never charges you. The free services behind it (Groq, GitHub, Streamlit "
      "Cloud) have limits - see the Limitations tab."),
+    ("Who can see my products?", "Anyone with the app link can see the products you publish in the Product Showcase - "
+     "no login needed. You can hide a product at any time in 'My Products'."),
+    ("How do I share one product?", "Open the Product Showcase, find your product's ID number, and add "
+     "?product=ID to the end of your app link. Example: https://your-app.streamlit.app/?product=5"),
     ("Can this app post for me?", "No. Copy your content and post it yourself on your social media account."),
     ("Can I run paid ads here?", "No. This app is for free, organic marketing only."),
     ("The AI gives an error. What do I do?", "Wait a minute and try again. You may have reached the free usage limit."),
     ("How do I change the language?", "Choose English, Urdu or both inside each AI tool."),
-    ("How do I use dark mode?", "Click the three dots at the top right -> Settings -> Theme."),
 ]
 
 
@@ -206,6 +221,10 @@ def init_db():
     q("""CREATE TABLE IF NOT EXISTS resources(
         id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT, title TEXT, url TEXT, note TEXT)""")
     q("CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, body TEXT)")
+    q("""CREATE TABLE IF NOT EXISTS products(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, category TEXT, price TEXT DEFAULT '',
+        description TEXT, whatsapp TEXT DEFAULT '', link TEXT DEFAULT '', image BLOB,
+        active INTEGER DEFAULT 1, created TEXT)""")
     if q("SELECT COUNT(*) c FROM lessons", one=True)["c"] == 0:
         for t, b in LESSONS:
             q("INSERT INTO lessons(title, body) VALUES(?,?)", (t, b))
@@ -310,7 +329,7 @@ def current_user():
 
 
 def delete_user(uid):
-    for table in ("content", "plans", "activity", "reports"):
+    for table in ("content", "plans", "activity", "reports", "products"):
         q(f"DELETE FROM {table} WHERE user_id=?", (uid,))    # table names are fixed, not user input
     q("DELETE FROM users WHERE id=?", (uid,))
 
@@ -577,6 +596,214 @@ def page_design(user):
 
 
 # ------------------------------------------------------------------
+# 5B. PRODUCT SHOWCASE  (public: everyone in the world can see it)
+# ------------------------------------------------------------------
+def show_img(data):
+    """Show an image that fits its box (works on old and new Streamlit)."""
+    try:
+        st.image(data, width="stretch")
+    except Exception:
+        try:
+            st.image(data)
+        except Exception:
+            st.caption("(Image could not be shown)")
+
+
+def clean_whatsapp(number):
+    """Keep digits only. Returns '' if not a valid international number."""
+    digits = re.sub(r"\D", "", number or "")
+    return digits if 10 <= len(digits) <= 15 else ""
+
+
+def check_product_input(name, desc, whatsapp, link):
+    """Returns (error_message, clean_whatsapp)."""
+    if len(name.strip()) < 2:
+        return "Please enter the product name.", ""
+    if len(desc.strip()) < 10:
+        return "Please write a short description (at least 10 characters).", ""
+    text = (name + " " + desc).lower()
+    if any(w in text for w in BLOCKED_WORDS):
+        return "Misleading words (fake reviews, scam, fake discount etc.) are not allowed in products.", ""
+    wa = clean_whatsapp(whatsapp)
+    if whatsapp.strip() and not wa:
+        return "WhatsApp number must include the country code, for example 923001234567.", ""
+    if link.strip() and not link.strip().startswith(("https://", "http://")):
+        return "The link must start with https://", ""
+    if not wa and not link.strip():
+        return "Please add a WhatsApp number or a link so buyers can contact you.", ""
+    return None, wa
+
+
+def read_image(uploaded):
+    """Returns (bytes_or_None, error_message_or_None)."""
+    if uploaded is None:
+        return None, None
+    data = uploaded.getvalue()
+    if len(data) > MAX_IMAGE_MB * 1024 * 1024:
+        return None, f"Image is too big. Please use a photo under {MAX_IMAGE_MB} MB."
+    return data, None
+
+
+def product_card(p):
+    seller = p["business"] or p["seller"]
+    with st.container(border=True, key=f"prod_{p['id']}"):
+        if p["image"]:
+            show_img(p["image"])
+        st.markdown(f"#### {p['name']}")
+        st.caption(f"{p['category']}  |  by {seller}  |  ID: {p['id']}")
+        if p["price"]:
+            st.markdown(f"**💰 {p['price']}**")
+        desc = p["description"]
+        st.write(desc if len(desc) <= 140 else desc[:140].rstrip() + "...")
+        b1, b2 = st.columns(2)
+        if p["whatsapp"]:
+            msg = quote(f"Hello, I saw your product '{p['name']}' on Free AI Marketing Platform. Is it available?")
+            b1.link_button("💬 WhatsApp", f"https://wa.me/{p['whatsapp']}?text={msg}")
+        if p["link"]:
+            b2.link_button("🔗 Visit link", p["link"])
+        st.button("🔍 View details", key=f"vd{p['id']}", on_click=open_product, args=(p["id"],))
+
+
+def open_product(pid):
+    st.query_params["product"] = str(pid)
+
+
+def close_product():
+    if "product" in st.query_params:
+        del st.query_params["product"]
+
+
+def page_showcase(user=None):
+    st.header("🌍 Product Showcase")
+    st.caption("Products from small businesses and home-based sellers. Contact the seller directly - "
+               "this app does not take payments or deliver goods.")
+    base = ("SELECT p.*, u.name AS seller, u.business AS business FROM products p "
+            "JOIN users u ON u.id = p.user_id WHERE p.active=1 AND u.active=1")
+
+    pid = st.query_params.get("product")
+    if pid and str(pid).isdigit():
+        p = q(base + " AND p.id=?", (int(pid),), one=True)
+        st.button("⬅️ Back to all products", on_click=close_product)
+        if not p:
+            st.warning("This product is not available.")
+        else:
+            c1, c2 = st.columns([1, 1])
+            with c1:
+                if p["image"]:
+                    show_img(p["image"])
+            with c2:
+                st.subheader(p["name"])
+                st.caption(f"{p['category']}  |  by {p['business'] or p['seller']}  |  ID: {p['id']}")
+                if p["price"]:
+                    st.markdown(f"### 💰 {p['price']}")
+                st.write(p["description"])
+                if p["whatsapp"]:
+                    msg = quote(f"Hello, I saw your product '{p['name']}' on Free AI Marketing Platform. Is it available?")
+                    st.link_button("💬 Chat on WhatsApp", f"https://wa.me/{p['whatsapp']}?text={msg}")
+                if p["link"]:
+                    st.link_button("🔗 Visit seller link", p["link"])
+                st.caption(f"Share this product: add ?product={p['id']} to the end of the app link.")
+        st.divider()
+        st.subheader("More products")
+
+    c1, c2 = st.columns([2, 1])
+    search = c1.text_input("🔎 Search products", max_chars=60, placeholder="Example: lawn suit, cake, candle")
+    cat = c2.selectbox("Category", ["All"] + BUSINESS_CATEGORIES)
+    sql, args = base, ()
+    if cat != "All":
+        sql += " AND p.category=?"
+        args = (cat,)
+    rows = q(sql + " ORDER BY p.id DESC LIMIT 120", args)
+    if search.strip():
+        s = search.strip().lower()
+        rows = [r for r in rows if s in (r["name"] + " " + r["description"] + " " + r["category"]).lower()]
+    if not rows:
+        st.info("No products found yet. Be the first to add one!")
+        if not user:
+            st.write("Create a free account and list your product from the 'My Products' menu.")
+        return
+    st.write(f"Showing **{len(rows)}** product(s)")
+    cols = st.columns(3)
+    for i, r in enumerate(rows):
+        with cols[i % 3]:
+            product_card(r)
+
+
+def page_my_products(user):
+    st.header("📦 My Products")
+    st.info("Add your product here. It will be shown in the public Product Showcase so people from all over the "
+            "world can see it and contact you on WhatsApp.")
+    count = q("SELECT COUNT(*) c FROM products WHERE user_id=?", (user["id"],), one=True)["c"]
+
+    if count >= MAX_PRODUCTS_PER_USER:
+        st.warning(f"You reached the limit of {MAX_PRODUCTS_PER_USER} products. Delete an old one to add a new one.")
+    else:
+        st.subheader("➕ Add a new product")
+        with st.form("f_prod_add", clear_on_submit=True):
+            name = st.text_input("Product name", max_chars=80)
+            c1, c2 = st.columns(2)
+            category = c1.selectbox("Category", BUSINESS_CATEGORIES)
+            price = c2.text_input("Price (optional)", max_chars=40, placeholder="Example: Rs. 2,500")
+            desc = st.text_area("Description (honest details: size, material, delivery city...)", max_chars=800)
+            c3, c4 = st.columns(2)
+            wa = c3.text_input("WhatsApp number with country code", max_chars=20, placeholder="923001234567")
+            link = c4.text_input("Link (Facebook/Instagram/website, optional)", max_chars=200,
+                                 placeholder="https://...")
+            img = st.file_uploader(f"Product photo (PNG/JPG, under {MAX_IMAGE_MB} MB)", type=["png", "jpg", "jpeg"])
+            st.caption("⚠️ The details above will be PUBLIC. Use only photos you own or have permission to use.")
+            add = st.form_submit_button("🚀 Publish product")
+        if add:
+            err, wa_clean = check_product_input(name, desc, wa, link)
+            data, img_err = read_image(img)
+            if err or img_err:
+                st.error(err or img_err)
+            else:
+                q("""INSERT INTO products(user_id, name, category, price, description, whatsapp, link, image, active, created)
+                     VALUES(?,?,?,?,?,?,?,?,1,?)""",
+                  (user["id"], name.strip(), category, price.strip(), desc.strip(), wa_clean, link.strip(), data, now()))
+                log(user["id"], "product")
+                st.success("Your product is now live in the Product Showcase!")
+
+    st.subheader("My published products")
+    mine = q("SELECT * FROM products WHERE user_id=? ORDER BY id DESC", (user["id"],))
+    if not mine:
+        st.write("You have not added any product yet.")
+    for p in mine:
+        status = "🟢 Visible" if p["active"] else "⚪ Hidden"
+        with st.expander(f"{p['name']}  |  {status}  |  ID: {p['id']}"):
+            if p["image"]:
+                show_img(p["image"])
+            nm = st.text_input("Product name", p["name"], key=f"pn{p['id']}", max_chars=80)
+            c1, c2 = st.columns(2)
+            ct = c1.selectbox("Category", BUSINESS_CATEGORIES,
+                              index=BUSINESS_CATEGORIES.index(p["category"]) if p["category"] in BUSINESS_CATEGORIES else 0,
+                              key=f"pc{p['id']}")
+            pr = c2.text_input("Price", p["price"], key=f"pr{p['id']}", max_chars=40)
+            ds = st.text_area("Description", p["description"], key=f"pds{p['id']}", max_chars=800)
+            c3, c4 = st.columns(2)
+            w = c3.text_input("WhatsApp number", p["whatsapp"], key=f"pw{p['id']}", max_chars=20)
+            lk = c4.text_input("Link", p["link"], key=f"pl{p['id']}", max_chars=200)
+            new_img = st.file_uploader("Replace photo (optional)", type=["png", "jpg", "jpeg"], key=f"pimg{p['id']}")
+            vis = st.checkbox("Show in public showcase", value=bool(p["active"]), key=f"pv{p['id']}")
+            b1, b2 = st.columns(2)
+            if b1.button("💾 Update product", key=f"pup{p['id']}"):
+                err, wa_clean = check_product_input(nm, ds, w, lk)
+                data, img_err = read_image(new_img)
+                if err or img_err:
+                    st.error(err or img_err)
+                else:
+                    if data is not None:
+                        q("UPDATE products SET image=? WHERE id=? AND user_id=?", (data, p["id"], user["id"]))
+                    q("""UPDATE products SET name=?, category=?, price=?, description=?, whatsapp=?, link=?, active=?
+                         WHERE id=? AND user_id=?""",
+                      (nm.strip(), ct, pr.strip(), ds.strip(), wa_clean, lk.strip(), int(vis), p["id"], user["id"]))
+                    st.rerun()
+            if b2.button("🗑️ Delete product", key=f"pdl{p['id']}"):
+                q("DELETE FROM products WHERE id=? AND user_id=?", (p["id"], user["id"]))
+                st.rerun()
+
+
+# ------------------------------------------------------------------
 # 6. PAGES - PLANNER, CALENDAR, SAVED CONTENT
 # ------------------------------------------------------------------
 def page_planner(user):
@@ -720,7 +947,8 @@ def page_help(user=None):
             st.info("Please log in to send a message to support.")
         else:
             with st.form("f_support", clear_on_submit=True):
-                msg = st.text_area("Describe your problem or report something", max_chars=1000)
+                msg = st.text_area("Describe your problem or report something (you can report a product by its ID)",
+                                   max_chars=1000)
                 sent = st.form_submit_button("📨 Send")
             if sent:
                 if len(msg.strip()) < 5:
@@ -740,7 +968,7 @@ def page_help(user=None):
 # 8. PAGES - DASHBOARD, PROFILE
 # ------------------------------------------------------------------
 ACTION_LABELS = {"login": "Logged in", "save": "Saved content", "plan": "Added a planned post",
-                 "profile": "Updated profile", "password": "Changed password"}
+                 "profile": "Updated profile", "password": "Changed password", "product": "Published a product"}
 
 
 def count_tool(uid, tool):
@@ -753,11 +981,13 @@ def page_dashboard(user):
     uid = user["id"]
     plans_total = q("SELECT COUNT(*) c FROM plans WHERE user_id=?", (uid,), one=True)["c"]
     saved_total = q("SELECT COUNT(*) c FROM content WHERE user_id=?", (uid,), one=True)["c"]
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Generated posts/content", count_tool(uid, "content"))
+    prod_total = q("SELECT COUNT(*) c FROM products WHERE user_id=? AND active=1", (uid,), one=True)["c"]
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Generated content", count_tool(uid, "content"))
     m2.metric("Generated captions", count_tool(uid, "caption"))
     m3.metric("Planned posts", plans_total)
     m4.metric("Saved items", saved_total)
+    m5.metric("Live products", prod_total)
 
     st.subheader("🔔 Notifications")
     note = get_setting("announcement")
@@ -771,8 +1001,8 @@ def page_dashboard(user):
         st.write("No new notifications.")
 
     st.subheader("🚀 Quick access")
-    tools = ["✍️ AI Content Generator", "💬 Caption Generator", "#️⃣ Hashtag Generator", "🛍️ Product Marketing",
-             "🎯 Marketing Strategy", "📝 Post Planner", "🎨 Design Ideas", "📚 Learning Center"]
+    tools = ["📦 My Products", "🌍 Product Showcase", "✍️ AI Content Generator", "💬 Caption Generator",
+             "#️⃣ Hashtag Generator", "🛍️ Product Marketing", "🎯 Marketing Strategy", "📝 Post Planner"]
     cols = st.columns(4)
     for i, t in enumerate(tools):
         cols[i % 4].button(t, key=f"q{i}", on_click=go, args=(t,))
@@ -817,8 +1047,8 @@ def page_profile(user):
     with t1:
         with st.form("f_profile"):
             name = st.text_input("Name", user["name"], max_chars=80)
-            business = st.text_input("Business name", user["business"], max_chars=80)
-            st.text_input("Email (cannot be changed)", user["email"], disabled=True)
+            business = st.text_input("Business name (shown on your public products)", user["business"], max_chars=80)
+            st.text_input("Email (cannot be changed, never shown publicly)", user["email"], disabled=True)
             saved = st.form_submit_button("💾 Save profile")
         if saved:
             if len(name.strip()) < 2:
@@ -828,7 +1058,6 @@ def page_profile(user):
                 log(user["id"], "profile")
                 st.success("Profile updated!")
                 st.rerun()
-        st.caption("Dark/Light mode: click the three dots at the top right -> Settings -> Theme.")
     with t2:
         with st.form("f_pw", clear_on_submit=True):
             old = st.text_input("Current password", type="password")
@@ -847,7 +1076,7 @@ def page_profile(user):
                 log(user["id"], "password")
                 st.success("Password changed!")
     with t3:
-        st.error("Deleting your account permanently removes your profile, saved content and plans.")
+        st.error("Deleting your account permanently removes your profile, saved content, plans and products.")
         with st.form("f_del"):
             pw = st.text_input("Enter your password", type="password")
             word = st.text_input("Type DELETE to confirm")
@@ -873,7 +1102,8 @@ def page_admin(user):
         st.error("You do not have permission to see this page.")
         return
     st.header("🛡️ Admin Panel")
-    t1, t2, t3, t4, t5 = st.tabs(["Users", "App Settings", "Activity", "Learning & Resources", "User Reports"])
+    t1, t2, t3, t4, t5, t6 = st.tabs(["Users", "App Settings", "Activity", "Learning & Resources",
+                                      "User Reports", "Products"])
     with t1:
         users = q("SELECT id, name, email, role, active, created FROM users ORDER BY id")
         st.dataframe([dict(u) for u in users])
@@ -962,6 +1192,26 @@ def page_admin(user):
                 if r["status"] == "open" and st.button("Mark as resolved", key=f"rr{r['id']}"):
                     q("UPDATE reports SET status='resolved' WHERE id=?", (r["id"],))
                     st.rerun()
+    with t6:
+        st.caption("Hide or delete products that break the Terms & Rules.")
+        prods = q("""SELECT p.id, p.name, p.category, p.active, p.created, COALESCE(u.email,'deleted user') AS email
+                     FROM products p LEFT JOIN users u ON u.id=p.user_id ORDER BY p.id DESC LIMIT 200""")
+        if not prods:
+            st.write("No products yet.")
+        else:
+            st.dataframe([dict(r) for r in prods])
+            pmap = {r["id"]: f"ID {r['id']} - {r['name']} ({r['email']})" for r in prods}
+            ppick = st.selectbox("Choose a product", list(pmap), format_func=lambda i: pmap[i])
+            a1, a2, a3 = st.columns(3)
+            if a1.button("🙈 Hide product"):
+                q("UPDATE products SET active=0 WHERE id=?", (ppick,))
+                st.rerun()
+            if a2.button("👁️ Show product"):
+                q("UPDATE products SET active=1 WHERE id=?", (ppick,))
+                st.rerun()
+            if a3.button("🗑️ Delete product", key="adm_pdel"):
+                q("DELETE FROM products WHERE id=?", (ppick,))
+                st.rerun()
 
 
 # ------------------------------------------------------------------
@@ -973,17 +1223,21 @@ def go_guest(page):
 
 def page_home():
     st.title("🚀 Free AI Marketing Platform")
-    st.subheader("Promote your business online - without spending money on tools or ads.")
+    st.subheader("Promote your business online - and show your products to the whole world.")
     st.write("Made for small business owners, home-based sellers, students, freelancers and new entrepreneurs.")
-    c1, c2, c3 = st.columns(3)
-    c1.markdown("**✍️ AI Content**\n\nCaptions, product descriptions, headlines and more in English or Urdu.")
-    c2.markdown("**📅 Planning**\n\nPlan your posts and see them in a calendar.")
-    c3.markdown("**📚 Learning**\n\nBeginner lessons and free tools.")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.markdown("**🌍 Product Showcase**\n\nList your product with photo and price. Anyone in the world can see it.")
+    c2.markdown("**✍️ AI Content**\n\nCaptions, product descriptions, headlines and more in English or Urdu.")
+    c3.markdown("**📅 Planning**\n\nPlan your posts and see them in a calendar.")
+    c4.markdown("**📚 Learning**\n\nBeginner lessons and free tools.")
     st.info("100% free and organic. We do not run paid ads and we never charge you. "
             "Free services behind the app have limits - see Help and Support.")
-    st.button("Create your free account", on_click=go_guest, args=("🔐 Login / Register",))
+    b1, b2 = st.columns(2)
+    b1.button("🌍 Browse products", on_click=go_guest, args=("🌍 Product Showcase",))
+    b2.button("Create your free account", on_click=go_guest, args=("🔐 Login / Register",))
     st.subheader("Features you will get")
-    st.markdown("- AI content, caption, hashtag and product tools\n- Free marketing strategy generator\n"
+    st.markdown("- Public product showcase with photos and WhatsApp contact button\n"
+                "- AI content, caption, hashtag and product tools\n- Free marketing strategy generator\n"
                 "- Design ideas and free design resources\n- Post planner and content calendar\n"
                 "- Save, edit and download your content\n- Learning Center and Free Resources")
 
@@ -1056,6 +1310,8 @@ def page_auth():
 # ------------------------------------------------------------------
 USER_PAGES = {
     "🏠 Dashboard": page_dashboard,
+    "🌍 Product Showcase": page_showcase,
+    "📦 My Products": page_my_products,
     "✍️ AI Content Generator": page_content,
     "💬 Caption Generator": page_caption,
     "#️⃣ Hashtag Generator": page_hashtag,
@@ -1071,143 +1327,111 @@ USER_PAGES = {
     "❓ Help and Support": page_help,
     "🛡️ Admin Panel": page_admin,
 }
-GUEST_PAGES = ["🏠 Home", "📚 Learning Center", "🧰 Free Resources", "❓ Help and Support", "🔐 Login / Register"]
+GUEST_PAGES = ["🏠 Home", "🌍 Product Showcase", "📚 Learning Center", "🧰 Free Resources",
+               "❓ Help and Support", "🔐 Login / Register"]
+
+THEME_CSS = """
+<style>
+/* ---------- Professional light theme: dark text on white cards ---------- */
+:root { color-scheme: light; }
+
+[data-testid="stAppViewContainer"] { background: #F3F6FB; color: #1B2433; }
+[data-testid="stHeader"] { background: #FFFFFF; border-bottom: 1px solid #E2E8F2; }
+[data-testid="stMain"] { background: transparent; }
+.block-container { padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1200px; }
+
+/* Text in the main area = dark */
+[data-testid="stMain"] h1, [data-testid="stMain"] h2, [data-testid="stMain"] h3,
+[data-testid="stMain"] h4, [data-testid="stMain"] h5 { color: #0B1F3A !important; letter-spacing: -0.3px; }
+[data-testid="stMain"] p, [data-testid="stMain"] li, [data-testid="stMain"] label,
+[data-testid="stMain"] span, [data-testid="stMain"] div[data-testid="stMarkdownContainer"] { color: #1B2433; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: #5B6B84 !important; }
+[data-testid="stMain"] a { color: #1F5FD0; }
+
+/* Sidebar = deep navy with light text */
+[data-testid="stSidebar"] { background: linear-gradient(180deg, #0B1F3A 0%, #13305C 100%); }
+[data-testid="stSidebar"] *, [data-testid="stSidebar"] label, [data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span, [data-testid="stSidebar"] h1 { color: #F1F5FF !important; }
+
+/* White cards (forms, expanders, tabs, product cards, metrics) */
+[data-testid="stForm"], [data-testid="stExpander"], [class*="st-key-prod_"] {
+    background: #FFFFFF; border: 1px solid #D9E2F1; border-radius: 14px;
+    box-shadow: 0 2px 10px rgba(15, 40, 90, 0.06);
+}
+[data-testid="stForm"] { padding: 1.1rem; }
+[data-testid="stExpander"] { overflow: hidden; }
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary * { color: #0B1F3A !important; }
+[class*="st-key-prod_"] { padding: 0.9rem; }
+[data-testid="stMetric"] { background: #FFFFFF; border: 1px solid #D9E2F1; border-radius: 14px; padding: 14px;
+    box-shadow: 0 2px 10px rgba(15, 40, 90, 0.06); }
+[data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * { color: #44546F !important; }
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] * { color: #1F5FD0 !important; }
+
+/* Tabs */
+button[data-baseweb="tab"] p { color: #44546F !important; font-weight: 600; }
+button[data-baseweb="tab"][aria-selected="true"] p { color: #1F5FD0 !important; }
+
+/* Input boxes: white box = BLACK text */
+input, textarea, [data-baseweb="select"] > div, [data-baseweb="input"], [data-baseweb="textarea"] {
+    background-color: #FFFFFF !important; color: #111827 !important;
+    border-color: #C5D1E5 !important; border-radius: 10px !important;
+}
+input, textarea, [data-baseweb="select"] *, [data-baseweb="input"] input { color: #111827 !important; }
+input::placeholder, textarea::placeholder { color: #8A97AB !important; opacity: 1; }
+input:disabled { color: #5B6B84 !important; -webkit-text-fill-color: #5B6B84 !important; }
+[data-testid="stTextInput"] label, [data-testid="stTextArea"] label, [data-testid="stSelectbox"] label,
+[data-testid="stMultiSelect"] label, [data-testid="stNumberInput"] label, [data-testid="stDateInput"] label,
+[data-testid="stFileUploader"] label, [data-testid="stCheckbox"] label, [data-testid="stSlider"] label {
+    color: #1B2433 !important; }
+
+/* Dropdown lists (white popup = black text) */
+[data-baseweb="popover"], [data-baseweb="popover"] ul, [data-baseweb="popover"] li,
+[data-baseweb="menu"], [data-baseweb="calendar"] { background: #FFFFFF !important; }
+[data-baseweb="popover"] *, [data-baseweb="menu"] *, [data-baseweb="calendar"] * { color: #111827 !important; }
+[data-baseweb="popover"] li:hover { background: #EAF1FF !important; }
+[data-baseweb="tag"] { background: #E3ECFF !important; }
+[data-baseweb="tag"] * { color: #0B1F3A !important; }
+
+/* File uploader */
+[data-testid="stFileUploaderDropzone"] { background: #F7FAFF !important; border: 1px dashed #9DB2D6; }
+[data-testid="stFileUploaderDropzone"] *, [data-testid="stFileUploaderFile"] * { color: #1B2433 !important; }
+
+/* Code / copy boxes */
+[data-testid="stCode"], [data-testid="stCode"] pre, [data-testid="stCode"] code, pre, code {
+    background: #F1F5FB !important; color: #111827 !important; }
+
+/* Alerts (info / success / warning / error): dark text */
+[data-testid="stAlert"] { border-radius: 12px; }
+[data-testid="stAlert"] *, [data-testid="stAlertContainer"] * { color: #1B2433 !important; }
+
+/* Buttons: blue with white text */
+.stButton > button, .stFormSubmitButton > button, .stDownloadButton > button,
+[data-testid="stLinkButton"] a {
+    background: linear-gradient(100deg, #1F5FD0 0%, #3B82F6 100%); border: 0; border-radius: 10px;
+    font-weight: 650; padding: 0.5rem 1rem; transition: all 0.2s ease; text-decoration: none;
+}
+[data-testid="stMain"] .stButton > button *, [data-testid="stMain"] .stFormSubmitButton > button *,
+[data-testid="stMain"] .stDownloadButton > button *, [data-testid="stMain"] [data-testid="stLinkButton"] a *,
+[data-testid="stSidebar"] .stButton > button * { color: #FFFFFF !important; }
+.stButton > button:hover, .stFormSubmitButton > button:hover, .stDownloadButton > button:hover,
+[data-testid="stLinkButton"] a:hover {
+    background: linear-gradient(100deg, #174DAB 0%, #2F6FE0 100%); border: 0;
+    box-shadow: 0 5px 18px rgba(31, 95, 208, 0.30); transform: translateY(-1px);
+}
+
+hr { border-color: #D9E2F1; }
+[data-testid="stImage"] img { border-radius: 10px; }
+[data-testid="stVegaLiteChart"], [data-testid="stArrowVegaLiteChart"] {
+    background: #FFFFFF; border: 1px solid #D9E2F1; border-radius: 14px; padding: 8px; }
+
+@media (max-width: 768px) { .block-container { padding: 1.2rem 1rem 2rem 1rem; } }
+</style>
+"""
 
 
 def main():
     st.set_page_config(page_title="Free AI Marketing Platform", page_icon="🚀", layout="wide")
-
-    # --- CUSTOM DESIGN: AI + DIGITAL MARKETING THEME ---
-    st.markdown("""
-    <style>
-    /* Main app background: deep navy with blue/purple glow */
-    [data-testid="stAppViewContainer"] {
-        background:
-            radial-gradient(circle at 12% 12%, rgba(54, 91, 255, 0.22), transparent 30%),
-            radial-gradient(circle at 88% 18%, rgba(157, 78, 221, 0.20), transparent 28%),
-            radial-gradient(circle at 70% 85%, rgba(0, 194, 255, 0.13), transparent 32%),
-            linear-gradient(135deg, #071426 0%, #101b35 48%, #17132f 100%);
-        color: #F4F7FF;
-    }
-
-    /* Keep content area transparent so the gradient remains visible */
-    [data-testid="stHeader"] {
-        background: rgba(7, 20, 38, 0.35);
-    }
-    [data-testid="stMain"] {
-        background: transparent;
-    }
-    .block-container {
-        padding-top: 2.2rem;
-        padding-bottom: 3rem;
-        max-width: 1200px;
-    }
-
-    /* Sidebar */
-    [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #09172b 0%, #111d3a 55%, #21163c 100%);
-        border-right: 1px solid rgba(139, 160, 255, 0.22);
-    }
-    [data-testid="stSidebar"] * {
-        color: #F1F5FF;
-    }
-
-    /* Headings and normal text */
-    h1, h2, h3, h4 {
-        color: #F7F8FF !important;
-        letter-spacing: -0.35px;
-    }
-    p, label, [data-testid="stMarkdownContainer"] {
-        color: #DCE6FA;
-    }
-    [data-testid="stCaptionContainer"] {
-        color: #AFC0DF;
-    }
-
-    /* Cards, forms, expanders and tabs */
-    [data-testid="stForm"],
-    [data-testid="stExpander"],
-    [data-testid="stTabs"],
-    [data-testid="stVerticalBlockBorderWrapper"] {
-        background: rgba(18, 32, 60, 0.72);
-        border: 1px solid rgba(135, 160, 255, 0.20);
-        border-radius: 16px;
-    }
-    [data-testid="stForm"] {
-        padding: 1.1rem;
-    }
-    [data-testid="stExpander"] {
-        overflow: hidden;
-    }
-    [data-testid="stMetric"] {
-        background: linear-gradient(145deg, rgba(29, 52, 91, 0.88), rgba(40, 31, 78, 0.88));
-        border: 1px solid rgba(129, 157, 255, 0.28);
-        border-radius: 16px;
-        padding: 16px;
-    }
-    [data-testid="stMetricValue"] {
-        color: #8EDBFF;
-    }
-
-    /* Text fields */
-    input, textarea, [data-baseweb="select"] > div {
-        background-color: rgba(7, 18, 36, 0.92) !important;
-        color: #F5F7FF !important;
-        border-color: rgba(132, 160, 255, 0.35) !important;
-        border-radius: 10px !important;
-    }
-    [data-testid="stTextInput"] label,
-    [data-testid="stTextArea"] label,
-    [data-testid="stSelectbox"] label {
-        color: #DCE6FA !important;
-    }
-
-    /* Buttons */
-    .stButton > button, .stFormSubmitButton > button, .stDownloadButton > button,
-    [data-testid="stLinkButton"] a {
-        background: linear-gradient(100deg, #2878F0 0%, #7955E8 100%);
-        color: white !important;
-        border: 0;
-        border-radius: 11px;
-        font-weight: 650;
-        padding: 0.55rem 1rem;
-        transition: all 0.2s ease;
-    }
-    .stButton > button:hover, .stFormSubmitButton > button:hover,
-    .stDownloadButton > button:hover, [data-testid="stLinkButton"] a:hover {
-        background: linear-gradient(100deg, #4295FF 0%, #956FFF 100%);
-        border: 0;
-        box-shadow: 0 5px 22px rgba(82, 115, 255, 0.30);
-        transform: translateY(-1px);
-    }
-
-    /* Radio menu, separators and alerts */
-    [data-testid="stRadio"] label {
-        color: #E5ECFF;
-    }
-    hr {
-        border-color: rgba(151, 170, 255, 0.20);
-    }
-    [data-testid="stAlert"] {
-        border-radius: 12px;
-    }
-
-    /* Make chart area blend with the theme */
-    [data-testid="stArrowVegaLiteChart"],
-    [data-testid="stVegaLiteChart"] {
-        background: rgba(14, 27, 52, 0.55);
-        border-radius: 14px;
-        padding: 8px;
-    }
-
-    /* Mobile spacing */
-    @media (max-width: 768px) {
-        .block-container {
-            padding: 1.2rem 1rem 2rem 1rem;
-        }
-    }
-    </style>
-    """, unsafe_allow_html=True)
+    st.markdown(THEME_CSS, unsafe_allow_html=True)
 
     init_db()
     user = current_user()
@@ -1221,6 +1445,9 @@ def main():
             page = st.radio("Menu", options, key="nav_user")
         else:
             st.caption("Guest")
+            # A shared product link (?product=ID) opens the showcase for visitors
+            if st.query_params.get("product") and "nav_guest" not in st.session_state:
+                st.session_state["nav_guest"] = "🌍 Product Showcase"
             page = st.radio("Menu", GUEST_PAGES, key="nav_guest")
 
     if user:
@@ -1231,6 +1458,8 @@ def main():
     else:
         if page == "🏠 Home":
             page_home()
+        elif page == "🌍 Product Showcase":
+            page_showcase()
         elif page == "📚 Learning Center":
             page_learning()
         elif page == "🧰 Free Resources":
@@ -1243,7 +1472,6 @@ def main():
 
 
 main()
-
 
           
 
